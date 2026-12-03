@@ -130,26 +130,31 @@ function speak(text, rate) {
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let forceRec = false;
 function listen(o = {}) {
-  let rec, done = false, fin = '', inter = '', stopFn = () => {};
+  /* Luôn continuous: không bị cắt giữa chừng khi ngập ngừng. Kết thúc bằng nút "Nói xong",
+     hoặc tự dừng sau silenceMs im lặng (nếu có). Văn bản ghép lại từ toàn bộ results, tránh lặp chữ trên Android. */
+  let rec, done = false, text = '', stopFn = () => {};
   const promise = new Promise(res => {
     if (!SR) return res({ error: 'unsupported', text: '' });
     rec = new SR();
-    rec.lang = S.settings.accent; rec.interimResults = true; rec.continuous = !!o.continuous; rec.maxAlternatives = 1;
-    let timer;
-    const finish = r => { if (done) return; done = true; clearTimeout(timer); res(r); };
-    timer = setTimeout(() => { try { rec.stop(); } catch (e) { /* */ } }, o.maxMs || 12000);
+    rec.lang = S.settings.accent; rec.interimResults = true; rec.continuous = true; rec.maxAlternatives = 1;
+    let timer, sil, readied = false;
+    const ready = () => { if (!readied) { readied = true; if (o.onReady) o.onReady(); } };
+    const stopNow = () => { try { rec.stop(); } catch (e) { /* */ } };
+    const finish = r => { if (done) return; done = true; clearTimeout(timer); clearTimeout(sil); res(r); };
+    timer = setTimeout(stopNow, o.maxMs || 12000);
+    rec.onaudiostart = ready;
+    rec.onstart = () => setTimeout(ready, 700);
     rec.onresult = e => {
-      inter = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const r = e.results[i];
-        if (r.isFinal) fin += r[0].transcript + ' '; else inter += r[0].transcript;
-      }
-      if (o.onText) o.onText((fin + inter).trim());
+      let t = '';
+      for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript + ' ';
+      text = t.trim();
+      if (o.onText) o.onText(text);
+      if (o.silenceMs) { clearTimeout(sil); sil = setTimeout(stopNow, o.silenceMs); }
     };
-    rec.onerror = e => finish({ error: e.error, text: (fin + inter).trim() });
-    rec.onend = () => finish({ text: (fin + inter).trim() });
+    rec.onerror = e => finish({ error: e.error, text });
+    rec.onend = () => finish({ text });
     try { rec.start(); } catch (e) { finish({ error: 'start', text: '' }); }
-    stopFn = () => { try { rec.stop(); } catch (e) { /* */ } };
+    stopFn = stopNow;
   });
   return { promise, stop: () => stopFn() };
 }
@@ -162,24 +167,35 @@ async function recStart() {
   return { stop: () => { try { if (mr.state !== 'inactive') mr.stop(); } catch (e) { /* */ } }, blob };
 }
 /* Một lượt thu âm: trả {stop, promise} với promise -> {kind:'asr'|'rec', text, blob, error} */
+let activeStop = null;
 function micTurn(o = {}) {
-  if (S.settings.mode === 'record' || !SR || forceRec) {
+  const useRec = S.settings.mode === 'record' || !SR || forceRec;
+  const w = Object.assign({}, o, {
+    onText: x => { const l = $('#live'); if (l) l.textContent = x; if (o.onText) o.onText(x); },
+    onReady: () => stat(useRec ? 'Đang ghi âm. Nói xong thì bấm "Nói xong".' : 'Hãy nói ngay bây giờ. Xong thì bấm "Nói xong".')
+  });
+  stat('Đang bật micro, chờ một chút...');
+  let turn;
+  if (useRec) {
     let stopped = false, stopper = () => { stopped = true; };
     const promise = (async () => {
       try {
         const r = await recStart();
         stopper = r.stop;
-        if (stopped) r.stop();
+        if (stopped) r.stop(); else w.onReady();
         const t = setTimeout(r.stop, o.maxMs || 60000);
         const blob = await r.blob;
         clearTimeout(t);
         return { kind: 'rec', blob };
       } catch (e) { return { kind: 'rec', error: 'not-allowed' }; }
     })();
-    return { stop: () => stopper(), promise };
+    turn = { stop: () => stopper(), promise };
+  } else {
+    const l = listen(w);
+    turn = { stop: l.stop, promise: l.promise.then(r => Object.assign({ kind: 'asr' }, r)) };
   }
-  const l = listen(o);
-  return { stop: l.stop, promise: l.promise.then(r => Object.assign({ kind: 'asr' }, r)) };
+  activeStop = turn.stop;
+  return turn;
 }
 function micError(r) {
   if (r.error === 'unsupported') { forceRec = true; return 'Máy này không hỗ trợ nhận dạng giọng nói. Đã chuyển sang chế độ ghi âm: bấm micro, nói, rồi tự nghe lại và tự chấm.'; }
@@ -194,6 +210,23 @@ function setMic(on) {
   const b = $('#mic'); if (!b) return;
   b.classList.toggle('on', on);
   b.innerHTML = ic(on ? 'stop' : 'mic', 32);
+  const w = b.parentElement;
+  let d = $('#donebtn');
+  if (on) {
+    if (!d) {
+      d = document.createElement('button');
+      d.id = 'donebtn'; d.className = 'btn pri'; d.dataset.act = 'micstop';
+      d.innerHTML = ic('check') + ' Nói xong';
+      w.appendChild(d);
+    }
+    d.hidden = false;
+    let lv = $('#live');
+    if (!lv) { lv = document.createElement('div'); lv.id = 'live'; lv.className = 'live'; w.appendChild(lv); }
+    lv.textContent = '';
+  } else if (d) {
+    d.hidden = true;
+    const lv = $('#live'); if (lv && lv.parentElement === w) lv.textContent = '';
+  }
 }
 const stat = t => { const e = $('#mstat'); if (e) e.textContent = t; };
 
@@ -360,9 +393,8 @@ async function qaMic() {
   try { speechSynthesis.cancel(); } catch (e) { /* */ }
   qq.rec = true; setMic(true);
   const idx = qq.i, q = qq.set.qs[idx];
-  const t = micTurn({ maxMs: 15000 });
+  const t = micTurn({ maxMs: 25000, silenceMs: 3000 });
   qq.stop = t.stop;
-  stat('Đang nghe... hãy nói');
   const r = await t.promise;
   if (Q !== qq || qq.i !== idx) return;
   qq.rec = false; setMic(false);
@@ -432,9 +464,8 @@ async function practiceMic() {
   try { speechSynthesis.cancel(); } catch (e) { /* */ }
   p.state = 'rec'; setMic(true);
   const idx = p.i;
-  const t = micTurn({ maxMs: 12000 });
+  const t = micTurn({ maxMs: 20000, silenceMs: 2500 });
   p.stop = t.stop;
-  stat(S.settings.mode === 'record' || !SR || forceRec ? 'Đang ghi âm... bấm lần nữa để dừng' : 'Đang nghe... hãy nói');
   const r = await t.promise;
   if (P !== p || p.i !== idx) return;
   p.state = 'idle'; setMic(false);
@@ -617,9 +648,8 @@ async function dialogMic() {
   try { speechSynthesis.cancel(); } catch (e) { /* */ }
   d.rec = true; setMic(true);
   const idx = d.i;
-  const t = micTurn({ maxMs: 12000 });
+  const t = micTurn({ maxMs: 20000, silenceMs: 2500 });
   d.stop = t.stop;
-  stat('Đang nghe... hãy nói');
   const r = await t.promise;
   if (D !== d || d.i !== idx) return;
   d.rec = false; setMic(false);
@@ -787,6 +817,7 @@ const acts = {
     const m = $('#mt'); if (!m) return;
     m.textContent = r.kind === 'rec' ? (r.error ? micError(r) : 'Đã ghi âm được.') : (micError(r) || 'Nghe được: ' + r.text);
   },
+  micstop: () => { if (T && T.running) T.running = false; if (activeStop) activeStop(); },
   export: () => exportData(),
   import: () => $('#file').click(),
   reset: () => { if (confirm('Xóa toàn bộ tiến độ và cài đặt? Không thể hoàn tác.')) { S = defState(); save(); applyTheme(); viewSettings(); } }

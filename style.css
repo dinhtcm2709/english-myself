@@ -124,6 +124,8 @@ svg.chart text{fill:var(--mute);font-size:11px}
 .pop{animation:pop .25s ease-out}
 @keyframes pop{from{transform:scale(.96);opacity:0}to{transform:none;opacity:1}}
 .w.bad{cursor:pointer}
+.micwrap #donebtn{min-width:200px;min-height:52px;font-size:17px;animation:pop .2s ease-out}
+.live{min-height:24px;max-width:100%;padding:0 8px;text-align:center;color:var(--pri);font-style:italic;word-break:break-word}
 .item:active,.btn:active,.seg button:active{transform:scale(.98)}
 .item{transition:background .15s}
 .item:hover{background:var(--soft)}
