@@ -134,12 +134,16 @@ function listen(o = {}) {
   /* Luôn continuous: không bị cắt giữa chừng khi ngập ngừng. Kết thúc bằng nút "Nói xong",
      hoặc tự dừng sau silenceMs im lặng (nếu có). Văn bản ghép lại từ toàn bộ results, tránh lặp chữ trên Android.
      Phiên cũ được hủy hẳn và chờ micro nhả trước khi mở phiên mới; lỗi thoáng qua thì tự thử lại 1 lần. */
-  let rec = null, done = false, text = '', stopped = false, tries = 0, timer, sil, readied = false, resolve;
+  let rec = null, done = false, text = '', stopped = false, tries = 0, timer, sil, force, readied = false, resolve;
   const promise = new Promise(res => { resolve = res; });
   if (!SR) { resolve({ error: 'unsupported', text: '' }); return { promise, stop: () => {} }; }
   const ready = () => { if (!readied) { readied = true; if (o.onReady) o.onReady(); } };
-  const stopNow = () => { stopped = true; if (rec) { try { rec.stop(); } catch (e) { /* */ } } };
-  const finish = r => { if (done) return; done = true; clearTimeout(timer); clearTimeout(sil); if (curRec === rec) curRec = null; resolve(r); };
+  const stopNow = () => {
+    stopped = true;
+    if (rec) { try { rec.stop(); } catch (e) { /* */ } }
+    clearTimeout(force); force = setTimeout(() => { if (rec) { try { rec.abort(); } catch (e) { /* */ } } finish({ text }); }, 1800);
+  };
+  const finish = r => { if (done) return; done = true; clearTimeout(timer); clearTimeout(sil); clearTimeout(force); if (curRec === rec) curRec = null; resolve(r); };
   const begin = () => {
     if (done || stopped) return finish({ text });
     /* Lần đầu: instance dùng chung; thử lại: instance mới, bỏ continuous (Android hay abort khi mở lại ngay) */
@@ -167,15 +171,9 @@ function listen(o = {}) {
   };
   if (curRec) { try { curRec.onend = curRec.onerror = null; curRec.abort(); } catch (e) { /* */ } curRec = null; }
   timer = setTimeout(stopNow, o.maxMs || 12000);
-  /* Android: bật nhận dạng khi TTS còn đang phát hoặc phiên cũ chưa tắt sẽ báo 'aborted' -> chờ yên lặng */
-  let waited = 0;
-  const go = () => {
-    const busy = ('speechSynthesis' in window) && speechSynthesis.speaking;
-    if (busy && waited < 1500) { waited += 100; return setTimeout(go, 100); }
-    setTimeout(begin, 300);
-  };
+  /* iOS Safari bắt buộc start() chạy ngay trong cú chạm của người dùng: không được trễ bằng setTimeout ở lần đầu. */
   try { speechSynthesis.cancel(); } catch (e) { /* */ }
-  setTimeout(go, 200);
+  begin();
   return { promise, stop: stopNow };
 }
 async function recStart() {
