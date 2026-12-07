@@ -142,9 +142,10 @@ function listen(o = {}) {
   const finish = r => { if (done) return; done = true; clearTimeout(timer); clearTimeout(sil); if (curRec === rec) curRec = null; resolve(r); };
   const begin = () => {
     if (done || stopped) return finish({ text });
-    if (!sharedRec) sharedRec = new SR();
-    rec = sharedRec; const me = rec; curRec = me;
-    rec.lang = S.settings.accent; rec.interimResults = true; rec.continuous = true; rec.maxAlternatives = 1;
+    /* Lần đầu: instance dùng chung; thử lại: instance mới, bỏ continuous (Android hay abort khi mở lại ngay) */
+    if (tries === 0) { if (!sharedRec) sharedRec = new SR(); rec = sharedRec; } else rec = new SR();
+    const me = rec; curRec = me;
+    rec.lang = S.settings.accent; rec.interimResults = true; rec.continuous = tries !== 1; rec.maxAlternatives = 1;
     rec.onaudiostart = ready;
     rec.onstart = () => setTimeout(ready, 700);
     rec.onresult = e => {
@@ -159,8 +160,8 @@ function listen(o = {}) {
     rec.onend = () => {
       if (me !== rec) return;
       const transient = !text && !stopped && tries < 3 && (!err || err === 'aborted' || err === 'audio-capture' || err === 'no-speech');
-      if (transient) { tries++; setTimeout(begin, 700); return; }
-      finish(err ? { error: err, text } : { text });
+      if (transient) { tries++; sharedRec = null; setTimeout(begin, 600 + tries * 500); return; }
+      finish(err ? { error: err, text, tries } : { text });
     };
     try { rec.start(); } catch (e) { if (tries < 3) { tries++; setTimeout(begin, 700); } else finish({ error: 'start', text: '' }); }
   };
@@ -222,6 +223,7 @@ function micError(r) {
   if (r.error === 'network') { return 'Nhận dạng giọng nói cần kết nối mạng. Kiểm tra mạng, hoặc vào Cài đặt chọn chế độ ghi âm.'; }
   if (r.error === 'audio-capture') return 'Không tìm thấy micro.';
   if (r.error === 'no-speech' || (!r.error && !r.text)) return 'Không nghe thấy giọng nói. Thử lại, nói gần micro hơn.';
+  if (r.error === 'aborted') return 'Micro bị ngắt (aborted) dù đã thử lại. Đóng hẳn app rồi mở lại, hoặc vào Cài đặt chọn chế độ ghi âm.';
   if (r.error) return 'Lỗi nhận dạng: ' + r.error;
   return '';
 }
