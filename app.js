@@ -129,19 +129,22 @@ function speak(text, rate) {
 /* ---------- Nhận dạng giọng nói và ghi âm dự phòng ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let forceRec = false;
+let curRec = null, sharedRec = null;
 function listen(o = {}) {
   /* Luôn continuous: không bị cắt giữa chừng khi ngập ngừng. Kết thúc bằng nút "Nói xong",
-     hoặc tự dừng sau silenceMs im lặng (nếu có). Văn bản ghép lại từ toàn bộ results, tránh lặp chữ trên Android. */
-  let rec, done = false, text = '', stopFn = () => {};
-  const promise = new Promise(res => {
-    if (!SR) return res({ error: 'unsupported', text: '' });
-    rec = new SR();
+     hoặc tự dừng sau silenceMs im lặng (nếu có). Văn bản ghép lại từ toàn bộ results, tránh lặp chữ trên Android.
+     Phiên cũ được hủy hẳn và chờ micro nhả trước khi mở phiên mới; lỗi thoáng qua thì tự thử lại 1 lần. */
+  let rec = null, done = false, text = '', stopped = false, tries = 0, timer, sil, readied = false, resolve;
+  const promise = new Promise(res => { resolve = res; });
+  if (!SR) { resolve({ error: 'unsupported', text: '' }); return { promise, stop: () => {} }; }
+  const ready = () => { if (!readied) { readied = true; if (o.onReady) o.onReady(); } };
+  const stopNow = () => { stopped = true; if (rec) { try { rec.stop(); } catch (e) { /* */ } } };
+  const finish = r => { if (done) return; done = true; clearTimeout(timer); clearTimeout(sil); if (curRec === rec) curRec = null; resolve(r); };
+  const begin = () => {
+    if (done || stopped) return finish({ text });
+    if (!sharedRec) sharedRec = new SR();
+    rec = sharedRec; const me = rec; curRec = me;
     rec.lang = S.settings.accent; rec.interimResults = true; rec.continuous = true; rec.maxAlternatives = 1;
-    let timer, sil, readied = false;
-    const ready = () => { if (!readied) { readied = true; if (o.onReady) o.onReady(); } };
-    const stopNow = () => { try { rec.stop(); } catch (e) { /* */ } };
-    const finish = r => { if (done) return; done = true; clearTimeout(timer); clearTimeout(sil); res(r); };
-    timer = setTimeout(stopNow, o.maxMs || 12000);
     rec.onaudiostart = ready;
     rec.onstart = () => setTimeout(ready, 700);
     rec.onresult = e => {
@@ -151,12 +154,28 @@ function listen(o = {}) {
       if (o.onText) o.onText(text);
       if (o.silenceMs) { clearTimeout(sil); sil = setTimeout(stopNow, o.silenceMs); }
     };
-    rec.onerror = e => finish({ error: e.error, text });
-    rec.onend = () => finish({ text });
-    try { rec.start(); } catch (e) { finish({ error: 'start', text: '' }); }
-    stopFn = stopNow;
-  });
-  return { promise, stop: () => stopFn() };
+    let err = null;
+    rec.onerror = e => { err = e.error; };
+    rec.onend = () => {
+      if (me !== rec) return;
+      const transient = !text && !stopped && tries < 3 && (!err || err === 'aborted' || err === 'audio-capture' || err === 'no-speech');
+      if (transient) { tries++; setTimeout(begin, 700); return; }
+      finish(err ? { error: err, text } : { text });
+    };
+    try { rec.start(); } catch (e) { if (tries < 3) { tries++; setTimeout(begin, 700); } else finish({ error: 'start', text: '' }); }
+  };
+  if (curRec) { try { curRec.onend = curRec.onerror = null; curRec.abort(); } catch (e) { /* */ } curRec = null; }
+  timer = setTimeout(stopNow, o.maxMs || 12000);
+  /* Android: bật nhận dạng khi TTS còn đang phát hoặc phiên cũ chưa tắt sẽ báo 'aborted' -> chờ yên lặng */
+  let waited = 0;
+  const go = () => {
+    const busy = ('speechSynthesis' in window) && speechSynthesis.speaking;
+    if (busy && waited < 1500) { waited += 100; return setTimeout(go, 100); }
+    setTimeout(begin, 300);
+  };
+  try { speechSynthesis.cancel(); } catch (e) { /* */ }
+  setTimeout(go, 200);
+  return { promise, stop: stopNow };
 }
 async function recStart() {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
